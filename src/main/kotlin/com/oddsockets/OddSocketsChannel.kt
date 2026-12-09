@@ -386,6 +386,38 @@ class OddSocketsChannel internal constructor(
         emitEvent(EventType.PRESENCE, presence)
     }
     
+    /**
+     * Sends this channel's subscription again on a new connection. The worker
+     * forgets a connection's subscriptions when it goes, so after a reconnect
+     * every channel the app had subscribed is subscribed again with its
+     * original options; the message handler is kept.
+     */
+    internal suspend fun resubscribe() {
+        if (!_isSubscribed.value) return
+        val options = _subscriptionOptions.value ?: SubscribeOptions()
+        try {
+            val response = client.sendChannelRequest(
+                mapOf(
+                    "type" to "subscribe",
+                    "channel" to channelName,
+                    "options" to mapOf(
+                        "enablePresence" to options.enablePresence,
+                        "retainHistory" to options.retainHistory,
+                        "filterExpression" to options.filterExpression
+                    )
+                )
+            )
+            if (response["success"] != true) {
+                val error = response["error"] as? String ?: "Subscription failed"
+                emitEvent(EventType.ERROR, ChannelException.subscriptionFailed(channelName, error))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emitEvent(EventType.ERROR, ChannelException.subscriptionFailed(channelName, e.message ?: "Unknown error"))
+        }
+    }
+
     internal fun handleDisconnection() {
         logger.debug { "Handling disconnection for channel: $channelName" }
         

@@ -16,6 +16,8 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import mu.KotlinLogging
 import java.security.MessageDigest
@@ -67,6 +69,15 @@ class OddSocketsClient(
     private var heartbeatJob: Job? = null
     private var readerJob: Job? = null
     private var reconnectAttempts = 0
+    // One connection attempt at a time (an app connect() during a reconnect waits for it).
+    private val connectLock = Mutex()
+    private var watchdogJob: Job? = null
+    // Engine.IO heartbeat: the worker pings on an interval; no ping by this
+    // deadline (epoch ms) means the connection is gone.
+    @Volatile
+    private var pingDeadline = 0L
+    @Volatile
+    private var pingWindowMs = 45_000L
 
     // Minted-token auth state (populated only in token mode, FEAT-2026-0824-0040).
     @Volatile
@@ -149,13 +160,23 @@ class OddSocketsClient(
      * @throws OddSocketsException if connection fails
      */
     suspend fun connect() {
-        if (isConnected || isConnecting) {
+        if (isConnected || connectionState.value == ConnectionState.CONNECTING) {
             logger.debug { "Already connected or connecting" }
             return
         }
-        
-        logger.info { "Connecting to OddSockets..." }
         intentionalDisconnect = false
+        establish()
+    }
+
+    /**
+     * Makes one connection: a fresh worker assignment, the handshake, then every
+     * subscription the app had is sent again. Used by connect() and by the
+     * reconnect loop.
+     */
+    private suspend fun establish() = connectLock.withLock {
+        if (isConnected || intentionalDisconnect) return@withLock
+
+        logger.info { "Connecting to OddSockets..." }
         updateConnectionState(ConnectionState.CONNECTING)
         
         try {
@@ -176,8 +197,18 @@ class OddSocketsClient(
             // Connect to assigned worker
             connectToWorker(workerUrl)
 
+            // The app called disconnect while this connection was being made.
+            if (intentionalDisconnect) {
+                retireSession()
+                return@withLock
+            }
+
             updateConnectionState(ConnectionState.CONNECTED)
             reconnectAttempts = 0
+
+            // A new connection starts with no subscriptions on the worker: send
+            // every channel the app had subscribed again (nothing on a first connect).
+            channels.values.forEach { it.resubscribe() }
 
             // Start heartbeat
             startHeartbeat()
@@ -188,7 +219,11 @@ class OddSocketsClient(
             emitEvent(EventType.CONNECTED, mapOf("worker_id" to assignment.workerId, "worker_url" to workerUrl))
             logger.info { "Connected to OddSockets" }
             
+        } catch (e: CancellationException) {
+            retireSession()
+            throw e
         } catch (e: Exception) {
+            retireSession()
             updateConnectionState(ConnectionState.FAILED)
             val exception = OddSocketsException.from(e)
             emitEvent(EventType.ERROR, exception)
@@ -224,8 +259,7 @@ class OddSocketsClient(
         pendingResponses.clear()
 
         // Close WebSocket connection
-        webSocketSession.get()?.close()
-        webSocketSession.set(null)
+        retireSession()
         
         // Update state
         updateConnectionState(ConnectionState.DISCONNECTED)
@@ -559,7 +593,28 @@ class OddSocketsClient(
                     // its already-accepted token; the next reconnect retries.
                     logger.error(e) { "Token refresh failed" }
                     emitEvent(EventType.ERROR, OddSocketsException.from(e))
-                    break
+                    emitEvent(EventType.TOKEN_REFRESH_FAILED, OddSocketsException.from(e))
+
+                    // Honor a provider Retry-After hint (fallback 30s) and retry
+                    // as long as the retry still lands inside the worker's 90s
+                    // stale-while-refresh grace past token expiry.
+                    // (FEAT-2026-1004-0110)
+                    var retrySec = 30L
+                    var t: Throwable? = e
+                    while (t != null) {
+                        if (t is TokenRetryAfterException && t.retryAfterSeconds > 0) {
+                            retrySec = t.retryAfterSeconds.toLong()
+                            break
+                        }
+                        t = t.cause
+                    }
+                    val retryMs = retrySec * 1000
+                    if (nowMs() + retryMs < exp + 90_000) {
+                        delay(retryMs)
+                        // continue: the loop re-computes a zero lead delay and retries.
+                    } else {
+                        break
+                    }
                 }
             }
         }
@@ -642,8 +697,12 @@ class OddSocketsClient(
             else -> 80
         }
 
+        // Retire the previous connection first so a client never holds two.
+        retireSession()
+
         val ack = CompletableDeferred<Unit>()
         connectAck = ack
+        pingDeadline = System.currentTimeMillis() + pingWindowMs
 
         try {
             // The OddSockets worker speaks Socket.IO (Engine.IO v4), so we open the
@@ -666,7 +725,7 @@ class OddSocketsClient(
                 try {
                     for (frame in session.incoming) {
                         if (frame is Frame.Text) {
-                            handleEngineFrame(frame.readText())
+                            handleEngineFrame(session, frame.readText())
                         }
                     }
                 } catch (e: CancellationException) {
@@ -674,7 +733,19 @@ class OddSocketsClient(
                 } catch (e: Exception) {
                     logger.debug(e) { "WebSocket reader stopped" }
                 } finally {
-                    handleDisconnection()
+                    handleDisconnection(session)
+                }
+            }
+
+            // The transport does not report a connection that silently went
+            // away, so the worker's heartbeat is watched as well.
+            watchdogJob = scope.launch {
+                while (isActive && webSocketSession.get() === session) {
+                    delay(1000)
+                    if (System.currentTimeMillis() > pingDeadline) {
+                        handleDisconnection(session)
+                        break
+                    }
                 }
             }
 
@@ -692,10 +763,15 @@ class OddSocketsClient(
     /**
      * Handles a single Engine.IO frame (the first character is the packet type).
      */
-    private suspend fun handleEngineFrame(text: String) {
+    private suspend fun handleEngineFrame(session: WebSocketSession, text: String) {
         if (text.isEmpty()) return
         when (text[0]) {
             '0' -> {
+                val open = runCatching { Json.parseToJsonElement(text.substring(1)).jsonObject }.getOrNull()
+                val interval = open?.get("pingInterval")?.jsonPrimitive?.longOrNull ?: 25_000L
+                val timeout = open?.get("pingTimeout")?.jsonPrimitive?.longOrNull ?: 20_000L
+                pingWindowMs = interval + timeout
+                pingDeadline = System.currentTimeMillis() + pingWindowMs
                 // OPEN — reply with a Socket.IO CONNECT carrying the auth payload.
                 // The worker reads token/apiKey + userId off socket.handshake.auth;
                 // token clients present the minted token in place of the API key.
@@ -708,13 +784,14 @@ class OddSocketsClient(
                     }
                     put("userId", userId)
                 }
-                webSocketSession.get()?.send(Frame.Text("40" + auth.toString()))
+                session.send(Frame.Text("40" + auth.toString()))
             }
             '2' -> {
                 // PING — keep the connection alive with a PONG.
-                webSocketSession.get()?.send(Frame.Text("3"))
+                pingDeadline = System.currentTimeMillis() + pingWindowMs
+                session.send(Frame.Text("3"))
             }
-            '4' -> handleSocketMessage(text.substring(1))
+            '4' -> handleSocketMessage(session, text.substring(1))
             else -> {
                 // 3 = PONG, 1 = CLOSE, 6 = NOOP — nothing to do.
             }
@@ -724,11 +801,11 @@ class OddSocketsClient(
     /**
      * Handles a Socket.IO packet (body is everything after the Engine.IO MESSAGE type).
      */
-    private suspend fun handleSocketMessage(body: String) {
+    private suspend fun handleSocketMessage(session: WebSocketSession, body: String) {
         if (body.isEmpty()) return
         when (body[0]) {
             '0' -> connectAck?.complete(Unit)          // CONNECT acknowledged
-            '1' -> handleDisconnection()               // DISCONNECT
+            '1' -> handleDisconnection(session)        // DISCONNECT
             '2' -> {                                    // EVENT: 2[<ackId>]["event", payload]
                 val jsonStart = body.indexOf('[')
                 if (jsonStart == -1) return
@@ -839,13 +916,39 @@ class OddSocketsClient(
         emitEvent(EventType.PRESENCE, presence)
     }
     
-    private suspend fun handleDisconnection() {
+    /**
+     * Detaches the current connection (its events are ignored from here on)
+     * and closes it.
+     */
+    private suspend fun retireSession() {
+        val old = webSocketSession.getAndSet(null) ?: return
+        watchdogJob?.cancel()
+        watchdogJob = null
+        readerJob?.cancel()
+        readerJob = null
+        runCatching { old.close() }
+        old.cancel()
+    }
+
+    /**
+     * The connection went away without the app asking (stream ended, close or
+     * DISCONNECT from the worker side, or no heartbeat). Runs once per
+     * connection; reconnects with a fresh worker assignment.
+     */
+    private fun handleDisconnection(session: WebSocketSession) {
         // A caller-initiated disconnect tears things down itself; don't reconnect.
         if (intentionalDisconnect) return
-        if (isConnected) {
-            updateConnectionState(ConnectionState.RECONNECTING)
-            startReconnection()
-        }
+        // Only the current connection counts, and only once.
+        if (!webSocketSession.compareAndSet(session, null)) return
+
+        watchdogJob?.cancel()
+        watchdogJob = null
+        pendingResponses.values.forEach { it.cancel() }
+        pendingResponses.clear()
+        session.cancel()
+        updateConnectionState(ConnectionState.RECONNECTING)
+        scope.launch { emitEvent(EventType.DISCONNECTED, null) }
+        startReconnection()
     }
     
     private fun startReconnection() {
@@ -858,19 +961,29 @@ class OddSocketsClient(
             return
         }
         
+        // One pending reconnect at a time.
+        if (reconnectJob?.isActive == true) return
+
         reconnectJob = scope.launch {
             val delay = minOf(1000L * (1 shl reconnectAttempts), 30000L) // Exponential backoff, max 30s
             logger.info { "Reconnecting in ${delay}ms (attempt ${reconnectAttempts + 1}/${config.reconnectAttempts})" }
             
             delay(delay)
+            if (intentionalDisconnect) return@launch
             
             try {
                 reconnectAttempts++
-                connect()
-                emitEvent(EventType.RECONNECTED, mapOf("attempts" to reconnectAttempts))
+                establish()
+                if (isConnected) emitEvent(EventType.RECONNECTED, mapOf("attempts" to reconnectAttempts))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.error(e) { "Reconnection attempt failed" }
-                startReconnection()
+                if (!intentionalDisconnect) {
+                    updateConnectionState(ConnectionState.RECONNECTING)
+                    reconnectJob = null
+                    startReconnection()
+                }
             }
         }
     }

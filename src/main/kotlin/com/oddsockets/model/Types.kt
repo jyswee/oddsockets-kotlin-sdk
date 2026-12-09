@@ -87,6 +87,13 @@ enum class EventType(val value: String) {
     /** Emitted after a minted token is silently refreshed ahead of expiry. */
     TOKEN_REFRESHED("token_refreshed"),
 
+    /**
+     * Emitted when a scheduled token refresh attempt fails; the SDK retries,
+     * honoring a [com.oddsockets.exception.TokenRetryAfterException] hint when
+     * present. (FEAT-2026-1004-0110)
+     */
+    TOKEN_REFRESH_FAILED("token_refresh_failed"),
+
     /** Emitted when reconnection attempts are exhausted. */
     MAX_RECONNECT_ATTEMPTS_REACHED("max_reconnect_attempts_reached");
 
@@ -95,7 +102,7 @@ enum class EventType(val value: String) {
      */
     val isConnectionEvent: Boolean
         get() = when (this) {
-            CONNECTED, DISCONNECTED, RECONNECTED, WORKER_ASSIGNED, TOKEN_REFRESHED, MAX_RECONNECT_ATTEMPTS_REACHED -> true
+            CONNECTED, DISCONNECTED, RECONNECTED, WORKER_ASSIGNED, TOKEN_REFRESHED, TOKEN_REFRESH_FAILED, MAX_RECONNECT_ATTEMPTS_REACHED -> true
             ERROR, MESSAGE, PRESENCE -> false
         }
 
@@ -105,7 +112,7 @@ enum class EventType(val value: String) {
     val isMessageEvent: Boolean
         get() = when (this) {
             MESSAGE, PRESENCE -> true
-            CONNECTED, DISCONNECTED, RECONNECTED, ERROR, WORKER_ASSIGNED, TOKEN_REFRESHED, MAX_RECONNECT_ATTEMPTS_REACHED -> false
+            CONNECTED, DISCONNECTED, RECONNECTED, ERROR, WORKER_ASSIGNED, TOKEN_REFRESHED, TOKEN_REFRESH_FAILED, MAX_RECONNECT_ATTEMPTS_REACHED -> false
         }
     
     override fun toString(): String = value.replace("_", " ").split(" ")
