@@ -804,58 +804,41 @@
                     <i class="fas fa-download"></i>
                     Installation
                 </h2>
-                
-                <div class="tabs">
-                    <button class="tab-button active" onclick="showTab('gradle-kotlin')">Gradle (Kotlin DSL)</button>
-                    <button class="tab-button" onclick="showTab('gradle-groovy')">Gradle (Groovy)</button>
-                    <button class="tab-button" onclick="showTab('maven')">Maven</button>
+                <p>Not yet published to Maven Central. Install from the <a href="https://github.com/jyswee/oddsockets-kotlin-sdk" target="_blank" rel="noopener">GitHub repository</a> at release tag <code>v0.1.0-beta.2</code>.</p>
+                <p>Clone a release tag into your project and include it as a Gradle composite build. The SDK builds with a JDK 11 toolchain, so JDK 11 must be installed.</p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span class="code-lang">bash</span>
+                        <button class="code-copy" onclick="copyCode(this)">
+                            <i class="fas fa-copy"></i>
+                            Copy
+                        </button>
+                    </div>
+                    <pre><code class="language-bash">git clone --depth 1 --branch v0.1.0-beta.2 https://github.com/jyswee/oddsockets-kotlin-sdk</code></pre>
                 </div>
-
-                <div id="gradle-kotlin" class="tab-content active">
-                    <div class="code-container">
-                        <div class="code-header">
-                            <span class="code-lang">kotlin</span>
-                            <button class="code-copy" onclick="copyCode(this)">
-                                <i class="fas fa-copy"></i>
-                                Copy
-                            </button>
-                        </div>
-                        <pre><code class="language-kotlin">dependencies {
-    implementation("com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.1")
+                <p>In <code>settings.gradle.kts</code>:</p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span class="code-lang">kotlin</span>
+                        <button class="code-copy" onclick="copyCode(this)">
+                            <i class="fas fa-copy"></i>
+                            Copy
+                        </button>
+                    </div>
+                    <pre><code class="language-kotlin">includeBuild("oddsockets-kotlin-sdk")</code></pre>
+                </div>
+                <p>In <code>build.gradle.kts</code>:</p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span class="code-lang">kotlin</span>
+                        <button class="code-copy" onclick="copyCode(this)">
+                            <i class="fas fa-copy"></i>
+                            Copy
+                        </button>
+                    </div>
+                    <pre><code class="language-kotlin">dependencies {
+    implementation("com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.2")
 }</code></pre>
-                    </div>
-                </div>
-
-                <div id="gradle-groovy" class="tab-content">
-                    <div class="code-container">
-                        <div class="code-header">
-                            <span class="code-lang">groovy</span>
-                            <button class="code-copy" onclick="copyCode(this)">
-                                <i class="fas fa-copy"></i>
-                                Copy
-                            </button>
-                        </div>
-                        <pre><code class="language-groovy">dependencies {
-    implementation 'com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.1'
-}</code></pre>
-                    </div>
-                </div>
-
-                <div id="maven" class="tab-content">
-                    <div class="code-container">
-                        <div class="code-header">
-                            <span class="code-lang">xml</span>
-                            <button class="code-copy" onclick="copyCode(this)">
-                                <i class="fas fa-copy"></i>
-                                Copy
-                            </button>
-                        </div>
-                        <pre><code class="language-xml">&lt;dependency&gt;
-    &lt;groupId&gt;com.oddsockets&lt;/groupId&gt;
-    &lt;artifactId&gt;oddsockets-kotlin-sdk&lt;/artifactId&gt;
-    &lt;version&gt;0.1.0-beta.1&lt;/version&gt;
-&lt;/dependency&gt;</code></pre>
-                    </div>
                 </div>
             </section>
 
