@@ -4,21 +4,17 @@ Official Kotlin SDK for OddSockets real-time messaging platform. Pub/sub, presen
 
 ## Install
 
-The SDK is not on Maven Central. Install it from a release tag as a Gradle
-composite build. It builds with a JDK 11 toolchain, so JDK 11 must be installed.
-Clone the tag into your project:
-
-```bash
-git clone --depth 1 --branch v0.1.0-beta.3 https://github.com/jyswee/oddsockets-kotlin-sdk
-```
+The SDK is served from the GitHub release tag through JitPack. It needs JVM 11 or newer.
 
 ```kotlin
-// settings.gradle.kts
-includeBuild("oddsockets-kotlin-sdk")
-
 // build.gradle.kts
+repositories {
+    mavenCentral()
+    maven { url = uri("https://jitpack.io") }
+}
+
 dependencies {
-    implementation("com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.3")
+    implementation("com.github.jyswee:oddsockets-kotlin-sdk:v0.1.0-beta.3")
 }
 ```
 
