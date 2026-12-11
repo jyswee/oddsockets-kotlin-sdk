@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.oddsockets"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 
 repositories {
     mavenCentral()
@@ -111,7 +111,10 @@ publishing {
     }
 }
 
-// Signing for Maven Central
-signing {
-    sign(publishing.publications["maven"])
+// Signing for Maven Central. Only when a signing key is configured, so builds
+// without one (JitPack, publishToMavenLocal) publish unsigned instead of failing.
+if (project.hasProperty("signing.keyId") || project.hasProperty("signingKey")) {
+    signing {
+        sign(publishing.publications["maven"])
+    }
 }

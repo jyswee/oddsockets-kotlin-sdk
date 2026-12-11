@@ -9,7 +9,7 @@ composite build. It builds with a JDK 11 toolchain, so JDK 11 must be installed.
 Clone the tag into your project:
 
 ```bash
-git clone --depth 1 --branch v0.1.0-beta.2 https://github.com/jyswee/oddsockets-kotlin-sdk
+git clone --depth 1 --branch v0.1.0-beta.3 https://github.com/jyswee/oddsockets-kotlin-sdk
 ```
 
 ```kotlin
@@ -18,7 +18,7 @@ includeBuild("oddsockets-kotlin-sdk")
 
 // build.gradle.kts
 dependencies {
-    implementation("com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.2")
+    implementation("com.oddsockets:oddsockets-kotlin-sdk:0.1.0-beta.3")
 }
 ```
 
